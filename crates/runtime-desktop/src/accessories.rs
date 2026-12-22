@@ -487,15 +487,29 @@ pub fn add_resolved(
 /// Settles a `Pending` or `Partial` entry with what the worker drew, on top
 /// of the JS results a `Partial` holds by now. True when what the row shows
 /// changed.
-fn complete(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
-   CACHE.write().is_ok_and(|mut map| {
-      let items = match map.get(message_id) {
-         Some(CacheEntry::Pending(_)) => items,
-         Some(CacheEntry::Partial(js)) => js.iter().cloned().chain(items).collect(),
-         _ => return false,
-      };
-      let previous = map.replace_at(message_id, revision, settled(items, false));
-      previous.is_some_and(|old| map.get(message_id).is_some_and(|new| old.shown() != new.shown()))
+fn complete(
+   map: &mut BoundedCache<CacheEntry>,
+   message_id: u64,
+   items: Vec<RenderedAccessory>,
+   worker_js: usize,
+   revision: u64,
+) -> bool {
+   let items = match map.get(message_id) {
+      Some(CacheEntry::Pending(_)) => items,
+      // A promise can resolve while the worker renders JS. The partial entry
+      // then includes the synchronous lines too, so only append the wasm tail.
+      Some(CacheEntry::Partial(js)) => {
+         js.iter()
+            .cloned()
+            .chain(items.into_iter().skip(worker_js))
+            .collect()
+      },
+      _ => return false,
+   };
+   let previous = map.replace_at(message_id, revision, settled(items, false));
+   previous.is_some_and(|old| {
+      map.get(message_id)
+         .is_some_and(|new| old.shown() != new.shown())
    })
 }
 
@@ -528,6 +542,7 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                         crate::js::ui::render_accessories(&engine, mid, revision)
                      })
                   };
+                  let worker_js = items.len();
                   for decoration in MESSAGE_PLACES {
                      items.extend(
                         phoenix_runtime::wasm_decorate(decoration, mid)
@@ -535,7 +550,9 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                            .map(|rendered| RenderedAccessory::of_message(decoration, rendered, mid)),
                      );
                   }
-                  any_visible |= complete(mid, items, revision);
+                  any_visible |= CACHE.write().is_ok_and(|mut map| {
+                     complete(&mut map, mid, items, worker_js, revision)
+                  });
                }
                if any_visible {
                   redraw();
@@ -1286,6 +1303,31 @@ unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn early_promise_keeps_each_message_accessory_once() {
+      let line = |text: &str| {
+         RenderedAccessory {
+            text: text.to_owned(),
+            ..RenderedAccessory::default()
+         }
+      };
+      let mut map = BoundedCache::new(1);
+      map.insert(7, CacheEntry::Pending(Vec::new()));
+      let revision = map.revision(7).unwrap();
+      let mut worker = vec![line("sync")];
+      let worker_js = worker.len();
+      let early = CacheEntry::Partial(vec![line("sync"), line("promise")]);
+      map.replace_at(7, revision, early);
+      // A wasm decorator may intentionally draw the same text as a JS plugin.
+      worker.push(line("sync"));
+      assert!(complete(&mut map, 7, worker, worker_js, revision));
+      assert_eq!(map.get(7).unwrap().shown(), [
+         line("sync"),
+         line("promise"),
+         line("sync")
+      ]);
+   }
 
    #[test]
    fn argb_to_rgba_preserves_channels_and_alpha() {
