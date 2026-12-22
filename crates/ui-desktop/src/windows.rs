@@ -469,9 +469,39 @@ fn start_tray() {
       };
       *state = Tray::Starting(std::mem::take(pending));
    }
-   let _ = thread::Builder::new()
+   if let Err(err) = thread::Builder::new()
       .name("sunbird-tray".to_owned())
-      .spawn(run_tray_loop);
+      .spawn(run_tray_loop)
+   {
+      log::warn!("tray: could not start the tray thread: {err}");
+      tray_start_failed(tray(), toast::notify);
+   }
+}
+
+/// Switch new notices to toasts before handing off the startup queue.
+fn tray_start_failed(mut state: MutexGuard<'_, Tray>, mut notify: impl FnMut(&str, &str)) {
+   let before = std::mem::replace(&mut *state, Tray::Gone);
+   drop(state);
+   if let Tray::Starting(pending) = before {
+      for (title, body) in pending {
+         notify(&title, &body);
+      }
+   }
+}
+
+#[test]
+fn failed_tray_start_forwards_queued_notices_after_unlocking() {
+   let pending = vec![
+      ("First".to_owned(), "One".to_owned()),
+      ("Second".to_owned(), "Two".to_owned()),
+   ];
+   let state = Mutex::new(Tray::Starting(pending.clone()));
+   let mut sent = Vec::new();
+   tray_start_failed(state.lock().unwrap(), |title, body| {
+      assert!(matches!(*state.try_lock().unwrap(), Tray::Gone));
+      sent.push((title.to_owned(), body.to_owned()));
+   });
+   assert_eq!(sent, pending);
 }
 
 fn run_tray_loop() {
@@ -524,15 +554,15 @@ fn run_tray_loop() {
             "tray: CreateWindowExW failed: {}",
             std::io::Error::last_os_error()
          );
-         *tray() = Tray::Gone;
+         tray_start_failed(tray(), toast::notify);
          return;
       }
 
       let icon = create_sunbird_icon();
       if icon.is_null() {
          log::warn!("tray: could not create or copy a system icon");
-         *tray() = Tray::Gone;
          DestroyWindow(hwnd);
+         tray_start_failed(tray(), toast::notify);
          return;
       }
       let before = std::mem::replace(&mut *tray(), Tray::Ready {
