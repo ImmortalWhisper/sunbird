@@ -1,5 +1,5 @@
-//! The chat pane's message commands (reply, edit), which the message menu's
-//! items and the row's hover buttons run.
+//! The chat pane's message commands (reply, edit, delete), which the message
+//! menu's items and the row's hover buttons run.
 
 use phoenix_hook::arm64::Insn;
 
@@ -13,10 +13,12 @@ use crate::{
       Op,
       Reg,
       Step,
+      Value,
       flow::{
          self,
          Val,
       },
+      op::LogicOp,
    },
    one,
 };
@@ -85,9 +87,12 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeleteCommand {
    /// `run(pane, command: u8, message id, skip: bool, window, app)`, where
-   /// `skip` is Shift held, which deletes without the confirmation.
+   /// `skip` is Shift held. The grouped form takes the same first four
+   /// arguments with (pane, window, app) in place of the pane.
    pub run:     usize,
    pub command: u8,
+   /// The pane, window and app arrive together in the first argument.
+   pub grouped: bool,
 }
 
 /// Locates [`DeleteCommand`], once the menu's own Delete confirms its number
@@ -113,16 +118,104 @@ pub fn delete_command(ix: &Index<'_>) -> Found<DeleteCommand> {
       .iter()
       .position(|step| via.callee(step) == Some(runner.start))
       .ok_or("the delete command does not reach its runner")?;
-   if !steps[call.saturating_sub(ARGS)..call]
-      .iter()
-      .any(|step| step.writes & (1 << skip) != 0)
-   {
+   let args = &steps[call.saturating_sub(ARGS)..call];
+   if !args.iter().any(|step| step.writes & (1 << skip) != 0) {
       return Err("the delete command hands its runner no skip".to_owned());
    }
+   let grouped = if matches!(ix.isa, Isa::X86_64 { win64: true }) {
+      match crate::locate::stack_arity(ix, &runner) {
+         Some(6) => false,
+         None if grouped_command(ix.isa, args) => true,
+         None if stacked_context(ix.isa, args, skip) => false,
+         arity => {
+            return Err(format!(
+               "unknown message command arguments, stack arity {arity:?}"
+            ));
+         },
+      }
+   } else {
+      false
+   };
    Ok(DeleteCommand {
-      run:     runner.start,
+      run: runner.start,
       command: DELETE.to_le_bytes()[0],
+      grouped,
    })
+}
+
+/// On 101321 the runner reads both pointers in one MOVAPS, invisible to
+/// `stack_arity`. Confirm the two outgoing Win64 stack slots at the call.
+fn stacked_context(isa: Isa, args: &[Step], skip: Reg) -> bool {
+   let [.., mask, app, window, modifier] = args else {
+      return false;
+   };
+   let Op::Move { dst, src } = modifier.op else {
+      return false;
+   };
+   dst == skip
+      && matches!(mask.op,
+         Op::Logic { op: LogicOp::And, dst, lhs, src: Value::Imm(1), size: 4 }
+         if dst == src && lhs == src
+      )
+      && matches!(window.op,
+         Op::Store { base, offset: 0x20, size: 8, value: Value::Reg(reg) }
+         if base == isa.sp() && reg == skip
+      )
+      && matches!(app.op,
+         Op::Store { base, offset: 0x28, size: 8, value: Value::Reg(reg) }
+         if base == isa.sp() && reg != skip
+      )
+}
+
+/// Windows 2.0.101989 groups the three context pointers on the stack.
+/// The menu still passes a single modifier bit in the fourth register.
+fn grouped_command(isa: Isa, args: &[Step]) -> bool {
+   const RBP: Reg = 5;
+   let (Some(ctx), Some(cmd), Some(id), Some(skip)) =
+      (isa.arg(0), isa.arg(1), isa.arg(2), isa.arg(3))
+   else {
+      return false;
+   };
+   let [
+      ..,
+      message,
+      modifiers,
+      shift,
+      mask,
+      frame,
+      pane,
+      window,
+      app,
+      command,
+   ] = args
+   else {
+      return false;
+   };
+   let field = |step: &Step, at| {
+      matches!(step.op,
+         Op::Store { base, offset, size: 8, value: Value::Reg(_) }
+         if base == ctx && offset == at
+      )
+   };
+   matches!(message.op, Op::Load { reg, size: 8, .. } if reg == id)
+      && matches!(modifiers.op, Op::Load { reg, size: 4, .. } if reg == skip)
+      && matches!(shift.native, Native::X86(iced_x86::Mnemonic::Shr))
+      && shift.writes == 1 << skip
+      && matches!(mask.op,
+         Op::Logic { op: LogicOp::And, dst, lhs, src: Value::Imm(1), size: 4 }
+         if dst == skip && lhs == skip
+      )
+      && matches!(frame.op,
+         Op::Offset { reg, base, .. } if reg == ctx && (base == isa.sp() || base == RBP)
+      )
+      && field(pane, 0)
+      && field(window, 8)
+      && field(app, 16)
+      && command.op
+         == Op::Imm {
+            reg:   cmd,
+            value: DELETE,
+         }
 }
 
 /// The function running every message command, and its busiest caller, the
@@ -195,7 +288,7 @@ fn command_callback<'ix>(
 fn menu_item_runs(ix: &Index<'_>, id: &[u8], handler: usize) -> bool {
    item_sites(ix, handler)
       .iter()
-      .any(|(builder, at)| item_id(ix, builder, *at, id).as_deref() == Some(id))
+      .any(|(builder, at)| item_id(ix, builder, *at).as_deref() == Some(id))
 }
 
 /// The calls to the constructors of items whose click closure calls
@@ -251,7 +344,7 @@ fn item_sites<'ix>(ix: &'ix Index<'_>, handler: usize) -> Vec<(Func<'ix>, usize)
 /// The id the item constructed at `builder`'s step `at` is named: from the
 /// first call after it that is handed a literal id or calls an id function
 /// with an action number, following jumps to a shared tail.
-fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize, expected: &[u8]) -> Option<Vec<u8>> {
+fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
    /// Steps before the constructor that set the action number.
    const BEFORE: usize = 16;
    const AFTER: usize = 24;
@@ -302,11 +395,7 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize, expected: &[u8]) -> Op
             _ => None,
          }
       });
-   // Other commands need separate argument checks on this layout.
-   if id.is_some() || (expected != b"reply" && expected != b"edit") {
-      return id;
-   }
-   borrowed_id(ix, builder, &steps, at, &path[ctor + 1..])
+   id.or_else(|| borrowed_id(ix, builder, &steps, at, &path[ctor + 1..]))
 }
 
 /// Windows 2.0.101989 passes the action by reference. Both the item builder
