@@ -1388,18 +1388,20 @@ fn consumes_menu_items(ix: &Index<'_>, steps: &[Step], item_size: usize) -> bool
    let mut stride = false;
    let mut stores = false;
    flow::follow(ix.isa, steps, vec, |step, holds| {
-      match step.op {
-         Op::Load {
-            base,
-            offset,
-            size: 8,
-            ..
-         } if holds(base) => {
-            cap |= offset == 0;
-            ptr |= offset == 8;
-         },
-         Op::Store { base, .. } if holds(base) => stores = true,
-         _ => {},
+      // Read-modify-write instructions can decode to Op::Other.
+      stores |= crate::locate::selectable::accesses(ix, step)
+         .iter()
+         .any(|access| access.write && holds(access.base));
+      if let Op::Load {
+         base,
+         offset,
+         size: 8,
+         ..
+      } = step.op
+         && holds(base)
+      {
+         cap |= offset == 0;
+         ptr |= offset == 8;
       }
       if matches!(
          step.native,
@@ -1431,27 +1433,28 @@ fn user_rows_require_the_menu_vector_and_its_item_stride() {
       },
    };
 
-   let matches = |len, stride, change| {
+   let matches = |cap, ptr, len, stride, change: &[u8]| {
       let isa = Isa::X86_64 { win64: true };
       let mut code = vec![
          0x48, 0x89, 0x55, 0, // spill the vector
          0x31, 0xD2, 0x48, 0x8B, 0x55, 0, // clear and reload it
-         0x48, 0x8B, 0x02, // capacity
+         0x48, 0x8B, 0x42, cap, // capacity
          0x4C, 0x69, 0x42, len, 0x20, 2, 0, 0, // length times 0x220
-         0x4C, 0x8B, 0x4A, 8, // pointer
+         0x4C, 0x8B, 0x4A, ptr, // pointer
       ];
-      if change {
-         code.extend([0x48, 0x89, 0x42, 0x10]); // write back the length
-      }
+      code.extend_from_slice(change);
       let end = BASE + code.len();
       let image = image(Format::Pe, code);
       let ix = Index::new(&image, isa);
       consumes_menu_items(&ix, &op::decode(&image, isa, BASE, end), stride)
    };
-   assert!(matches(16, 0x220, false));
-   assert!(!matches(8, 0x220, false));
-   assert!(!matches(16, 0x228, false));
-   assert!(!matches(16, 0x220, true));
+   assert!(matches(0, 8, 16, 0x220, &[]));
+   assert!(!matches(8, 8, 16, 0x220, &[]));
+   assert!(!matches(0, 0, 16, 0x220, &[]));
+   assert!(!matches(0, 8, 8, 0x220, &[]));
+   assert!(!matches(0, 8, 16, 0x228, &[]));
+   assert!(!matches(0, 8, 16, 0x220, &[0x48, 0x89, 0x42, 0x10]));
+   assert!(!matches(0, 8, 16, 0x220, &[0x48, 0x83, 0x42, 0x10, 1]));
 }
 
 /// The menus on a person, a channel and a server.
