@@ -145,7 +145,7 @@ pub fn delete_command(ix: &Index<'_>) -> Found<DeleteCommand> {
 
 /// On 101321 the runner reads both pointers in one MOVAPS, invisible to
 /// `stack_arity`. Confirm the two outgoing Win64 stack slots at the call.
-fn stacked_context(isa: Isa, args: &[Step], skip: Reg) -> bool {
+const fn stacked_context(isa: Isa, args: &[Step], skip: Reg) -> bool {
    let [.., mask, app, window, modifier] = args else {
       return false;
    };
