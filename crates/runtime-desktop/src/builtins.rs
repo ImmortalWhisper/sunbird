@@ -286,7 +286,41 @@ static SUGGESTED: Mutex<Option<Suggested>> = Mutex::new(None);
 static OFFERED: Mutex<Option<Offered>> = Mutex::new(None);
 type Offered = HashMap<(String, String, String), String>;
 const MOST_OFFERED: usize = 4096;
-type Suggested = HashMap<(String, String), (String, Vec<Suggestion>)>;
+type Suggested = HashMap<(String, String), Suggestions>;
+
+#[derive(Default)]
+struct Suggestions {
+   query:  Option<String>,
+   values: Vec<Suggestion>,
+}
+
+impl Suggestions {
+   /// Discord accepts a pick only while its label stays listed. Cancel any
+   /// outstanding query so its reply can't displace the chosen value.
+   fn request(&mut self, typed: &str, picked: Option<String>) -> bool {
+      if let Some(value) = picked {
+         self.query = None;
+         self.values.retain(|kept| kept.label != typed);
+         self.values.insert(0, Suggestion {
+            label: typed.to_owned(),
+            value,
+         });
+         self.values.truncate(MAX_CHOICES);
+         return false;
+      }
+      if self.query.as_deref() == Some(typed) {
+         return false;
+      }
+      self.query = Some(typed.to_owned());
+      true
+   }
+
+   fn answer(&mut self, typed: &str, values: Vec<Suggestion>) {
+      if self.query.as_deref() == Some(typed) {
+         self.values = values;
+      }
+   }
+}
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let located = crate::located::BUILTIN_TABLE.get(ix).and_then(|table| {
@@ -1144,7 +1178,7 @@ fn offers(command: &str, parameter: &Parameter) -> Vec<Choice> {
       .unwrap_or_else(PoisonError::into_inner)
       .as_ref()
       .and_then(|suggested| suggested.get(&key))
-      .map(|(_, values)| values.clone())
+      .map(|list| list.values.clone())
    else {
       return Vec::new();
    };
@@ -1274,25 +1308,10 @@ fn refresh(command: &str, parameter: &str, typed: String) {
       .cloned();
    let mut suggested = SUGGESTED.lock().unwrap_or_else(PoisonError::into_inner);
    let cached = suggested.get_or_insert_with(HashMap::new);
-   // A pick leaves its label as the text, and Discord only takes a value its
-   // choices still list, so the pick stays listed first.
-   if let Some(value) = picked {
-      let (_, values) = cached.entry(key).or_default();
-      values.retain(|kept| kept.label != typed);
-      values.insert(0, Suggestion {
-         label: typed,
-         value,
-      });
-      values.truncate(MAX_CHOICES);
+   let list = cached.entry(key.clone()).or_default();
+   if !list.request(&typed, picked) {
       return;
    }
-   if cached.get(&key).is_some_and(|(asked, _)| *asked == typed) {
-      return;
-   }
-   let values = cached
-      .get(&key)
-      .map_or_else(Vec::new, |(_, values)| values.clone());
-   cached.insert(key.clone(), (typed.clone(), values));
    drop(suggested);
    let channel = Some(SUBMITTED.get()).filter(|&channel| channel != 0);
    if let Some(asks) = ASKS.get_or_init(suggester) {
@@ -1313,7 +1332,7 @@ fn suggester() -> Option<mpsc::Sender<Ask>> {
          .unwrap_or_else(PoisonError::into_inner)
          .as_ref()
          .and_then(|suggested| suggested.get(key))
-         .is_some_and(|(asked, _)| asked == typed)
+         .is_some_and(|list| list.query.as_deref() == Some(typed))
    };
    std::thread::Builder::new()
       .name("sunbird-suggest".to_owned())
@@ -1325,10 +1344,9 @@ fn suggester() -> Option<mpsc::Sender<Ask>> {
             let values = js::suggest(&key.0, &key.1, typed.clone(), channel);
             let mut suggested = SUGGESTED.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(values) = values
-               && let Some((asked, kept)) = suggested.get_or_insert_with(HashMap::new).get_mut(&key)
-               && *asked == typed
+               && let Some(list) = suggested.as_mut().and_then(|cached| cached.get_mut(&key))
             {
-               *kept = values;
+               list.answer(&typed, values);
             }
          }
       })
@@ -2341,6 +2359,24 @@ mod tests {
          value[1],
          value[2],
       ]
+   }
+
+   #[test]
+   fn a_late_suggestion_reply_cannot_replace_a_pick() {
+      let mut list = Suggestions::default();
+      let choice = Suggestion {
+         label: "Paris".to_owned(),
+         value: "par".to_owned(),
+      };
+      assert!(list.request("", None));
+      list.answer("", vec![choice.clone()]);
+      assert_eq!(list.values.first(), Some(&choice));
+      assert!(list.request("pa", None));
+      assert!(!list.request("pa", None));
+      assert!(!list.request(&choice.label, Some(choice.value.clone())));
+      list.answer("pa", Vec::new());
+      assert_eq!(list.values, [choice]);
+      assert!(list.request("pa", None));
    }
 
    #[test]
