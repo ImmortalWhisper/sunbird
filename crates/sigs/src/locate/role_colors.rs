@@ -28,6 +28,7 @@ use crate::{
       ARG,
       arg_offset,
       framed_steps,
+      profiles::unthunk,
       regs_of,
       rows::x86_frame,
       seeded_steps,
@@ -773,10 +774,13 @@ fn dialogs(ix: &Index<'_>) -> Found<[DialogName; 2]> {
       return Err("the reactor's name is made in fewer calls".to_owned());
    };
 
+   // On Win64 101989 the reactor calls a jump thunk and the voter calls
+   // the text builder directly. Keep the call sites in the rows themselves.
+   let text = unthunk(ix, text);
+   let name = |pair: &[(usize, usize)]| pair[1].1 == line && unthunk(ix, pair[0].1) == text;
    let voter = ix
-      .func(text)?
-      .callers()
-      .and(&ix.source("poll_voters.rs"))
+      .source("poll_voters.rs")
+      .filter(|row| row.calls_at().windows(2).any(name))
       .one("the poll voter row")?;
    let second = ix.isa.arg(1).ok_or("no second argument register")?;
    let calls = voter.calls();
@@ -805,7 +809,7 @@ fn dialogs(ix: &Index<'_>) -> Found<[DialogName; 2]> {
       let site = only(
          made
             .windows(2)
-            .filter(|p| p[0].1 == text && p[1].1 == line)
+            .filter(|pair| name(pair))
             .map(|p| p[1].0)
             .collect(),
          "dialog name",
