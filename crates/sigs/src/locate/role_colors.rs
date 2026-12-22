@@ -578,11 +578,19 @@ pub struct VoiceName {
    pub user:   isize,
 }
 
+const VOICE_NAME: &[u8] = b"voice-user-name-leaf";
+
 /// [`VoiceName`], from the row's call that hands the person and the color on
 /// and the call before it that takes the color's address.
 pub fn voice_name(ix: &Index<'_>) -> Found<VoiceName> {
-   const NAME: &[u8] = b"voice-user-name-leaf";
-   let row = ix.literal(NAME).one("the voice user row")?;
+   // More than one view can use this element ID. Require a single row
+   // with the matching user, server and name color layout.
+   crate::locate::one_decoded("the voice user row", ix.literal(VOICE_NAME), |row| {
+      voice_row(ix, row)
+   })
+}
+
+fn voice_row(ix: &Index<'_>, row: Func<'_>) -> Found<VoiceName> {
    let steps = row.flat_steps();
    let frame = frame_reg(ix);
    let user = steps
@@ -592,7 +600,7 @@ pub fn voice_name(ix: &Index<'_>) -> Found<VoiceName> {
          let Op::Addr { reg, target } = step.op else {
             return None;
          };
-         (ix.image.read(target, NAME.len()) == Some(NAME))
+         (ix.image.read(target, VOICE_NAME.len()) == Some(VOICE_NAME))
             .then(|| id_number(&steps, at, reg, frame))
             .flatten()
       })
