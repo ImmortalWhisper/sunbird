@@ -848,7 +848,13 @@ pub fn dm_row(ix: &Index<'_>) -> Found<DmRow> {
       let (base, frame) = x86_frame(win64);
       let at = code.steps.iter().position(|step| status.contains(&step.at));
       let (some, user) = at
-         .and_then(|at| option_user(&code.steps, at, base))
+         .and_then(|at| {
+            option_user(&code.steps, at, base).or_else(|| {
+               (win64 && at < call)
+                  .then(|| saved_option_user(isa, &code.steps[..call], at, base))
+                  .flatten()
+            })
+         })
          .ok_or_else(|| format!("DM recipient slots not decoded in {:#x}", row.start))?;
       let window = isa.slot_arg(2)
          .filter(|_| super::gpui::context_app_accessor(ix, &row).is_some())
@@ -891,6 +897,52 @@ fn is_child(ix: &Index<'_>, target: usize) -> bool {
          };
          child.size() / 4 <= 64 && keeps(0) && keeps(8)
       })
+}
+
+/// Windows 2.0.101989 loads the tag and id together but saves the tag later.
+/// The status reads the id, then the row reloads the saved tag. Require the
+/// matching pair from the same props and no reuse before the name is drawn.
+fn saved_option_user(isa: Isa, steps: &[Step], anchor: usize, base: Reg) -> Option<(usize, usize)> {
+   let mut pairs = Vec::new();
+   for (at, triple) in steps.windows(3).enumerate() {
+      let (Some((tag, owner, 0)), Some((id, from, 8)), Some((src, frame, user))) =
+         (load(&triple[0]), load(&triple[1]), store(&triple[2]))
+      else {
+         continue;
+      };
+      if at + 2 >= anchor
+         || owner != from
+         || tag == id
+         || src != id
+         || frame != base
+         || !steps[anchor..]
+            .iter()
+            .take(8)
+            .any(|s| matches!(load(s), Some((_, b, p)) if b == base && p == user))
+      {
+         continue;
+      }
+      let mut saved = Vec::new();
+      flow::follow(isa, &steps[at + 1..], tag, |s, holds| {
+         if let Some((reg, b, offset)) = store(s)
+            && holds(reg)
+            && b == base
+         {
+            saved.push((s.at, offset));
+         }
+      });
+      if let [(site, some)] = saved[..]
+         && site < steps[anchor].at && some != user
+         && some > 0 && user > 0 && some % 8 == 0 && user % 8 == 0
+         && steps[anchor..].iter().any(|s| matches!(load(s), Some((_, b, p)) if b == base && p == some))
+         && !steps[at + 3..].iter().any(|s| {
+            matches!(store(s), Some((_, b, p)) if b == base && (p == user || (s.at > site && p == some)))
+         })
+      {
+         pairs.push((usize::try_from(some).ok()?, usize::try_from(user).ok()?));
+      }
+   }
+   crate::one("DM row tag and id", &pairs).ok()
 }
 
 /// The frame slots after the `dm-status` load at `anchor`: the row copies the
