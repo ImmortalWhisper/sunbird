@@ -402,7 +402,9 @@ fn replay_ids(before: &[crate::index::Op], between: &[crate::index::Op]) -> bool
       return false;
    };
    if store != again
-      || chan == msg
+      || chan.abs_diff(*msg) < 8
+      || store == channel
+      || store == message
       || channel == message
       || ![store, channel, message]
          .iter()
@@ -421,6 +423,20 @@ fn replay_ids(before: &[crate::index::Op], between: &[crate::index::Op]) -> bool
       }]
    ) {
       return false;
+   }
+   // The three key stores and any drop flag follow the ID spills. An
+   // overlapping write would change what the first helper reads by reference.
+   for op in setup.iter().rev().take(3 + flags.len()) {
+      let Store { offset, size, .. } = op else {
+         return false;
+      };
+      let end = offset.saturating_add(isize::from(*size));
+      if [*chan, *msg]
+         .into_iter()
+         .any(|id| id < end && *offset < id.saturating_add(8))
+      {
+         return false;
+      }
    }
    setup
       .strip_suffix(flags)
@@ -675,6 +691,16 @@ mod tests {
          src: 14,
       }];
       assert!(replay_ids(&setup, &args));
+      for slot in [64, 72, 88, 124, 132] {
+         let mut overlap = setup;
+         overlap[2] = save(8, slot);
+         overlap[8] = Offset {
+            reg:    0,
+            base:   5,
+            offset: slot,
+         };
+         assert!(!replay_ids(&overlap, &args));
+      }
       let mut changed = args;
       changed[0] = Move { dst: 1, src: 6 };
       assert!(!replay_ids(&setup, &changed));
