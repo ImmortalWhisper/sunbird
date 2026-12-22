@@ -1613,9 +1613,9 @@ pub fn optimistic_delete_of<'ix>(ix: &'ix Index<'ix>) -> Found<OptimisticDelete>
 
 /// Discord's settings setter, `fn(sret, client, key, key_len, value)`.
 ///
-/// Phoenix split edits out of `ops/settings.rs`. In either file, the setter has
-/// several callers and calls one helper dozens of times: each dotted-key branch
-/// validates its value and calls the same apply helper.
+/// Phoenix split edits out of `ops/settings.rs`. The setter has several
+/// callers and either applies each dotted key separately or looks up the
+/// common switches in a table.
 pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
    const CALLERS: usize = 4;
    const REPEATS: usize = 50;
@@ -1630,7 +1630,7 @@ pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
       for (_, callee) in func.calls_at() {
          *counts.entry(callee).or_default() += 1;
       }
-      if counts.values().copied().max().unwrap_or(0) >= REPEATS {
+      if counts.values().copied().max().unwrap_or(0) >= REPEATS || game_activity_edit(ix, &func) {
          found.push(func.start);
       }
    }
@@ -1638,6 +1638,90 @@ pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
    Abi::sret(&[Arg::Ptr, Arg::Ptr, Arg::Scalar, Arg::Ptr])
       .check(ix, "user settings setter", setter)?;
    Ok(setter)
+}
+
+/// Windows 2.0.101989 moved switches into a table, removing the
+/// repeated calls. The game activity branch still compares the two pieces
+/// of its key, checks the fifth argument's bool tag and reads its value.
+fn game_activity_edit(ix: &Index<'_>, func: &Func<'_>) -> bool {
+   const BOOL_TAG: u64 = 0x8000_0000_0000_0001;
+   if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true })
+      || stack_arity(ix, func) != Some(5)
+   {
+      return false;
+   }
+   let compares = |step: &Step, key: &[u8]| {
+      let Op::Global {
+         target,
+         store: false,
+      } = step.op
+      else {
+         return false;
+      };
+      matches!(step.native, Native::X86(iced_x86::Mnemonic::Pcmpeqb))
+         && ix.image.read(target, key.len()) == Some(key)
+   };
+   let steps = func.steps();
+   let regs = crate::locate::regs_of(ix, &steps);
+   steps.array_windows::<11>().enumerate().any(|(i, branch)| {
+      let [tail, head, _, _, _, miss, tag, value, check, reject, byte] = branch;
+      let Op::Load {
+         reg,
+         base,
+         offset,
+         size: 8,
+      } = value.op
+      else {
+         return false;
+      };
+      let Val::Stack(at) = regs[i + 7][usize::from(base)] else {
+         return false;
+      };
+      compares(tail, b"ent_game")
+         && compares(head, b"status.show_curr")
+         && matches!(miss.op, Op::Branch(_))
+         && matches!(tag.op, Op::Imm {
+            value: BOOL_TAG,
+            ..
+         })
+         && crate::locate::stack_arg(ix, at + offset) == Some(4)
+         && matches!(check.native, Native::X86(iced_x86::Mnemonic::Cmp))
+         && crate::locate::x86_memory(ix, check) == Some((reg, 0, 8))
+         && matches!(reject.op, Op::Branch(_))
+         && matches!(byte.op, Op::Load { base, offset: 8, size: 1, .. } if base == reg)
+   })
+}
+
+#[test]
+fn game_activity_requires_the_fifth_argument_to_be_a_tagged_bool() {
+   use crate::index::{
+      Isa,
+      test_image::{
+         BASE,
+         macho,
+      },
+   };
+   let matches = |slot, tag, cmp, value| {
+      let mut code = vec![
+         0x66, 0x0F, 0x74, 0x0D, 49, 0, 0, 0, // pcmpeqb xmm1, tail
+         0x66, 0x0F, 0x74, 0x05, 57, 0, 0, 0, // pcmpeqb xmm0, head
+         0x66, 0x0F, 0xDB, 0xC1, 0x66, 0x0F, 0xD7, 0xC0, // pand, pmovmskb
+         0x3D, 0xFF, 0xFF, 0, 0, 0x75, 25, // cmp eax, 0xffff; jne
+         0x48, 0xB8, tag, 0, 0, 0, 0, 0, 0, 0x80, // movabs rax, tag
+         0x48, 0x8B, 0x4C, 0x24, slot, // mov rcx, [rsp + slot]
+         0x48, 0x39, cmp, 0x75, 5, // cmp [rcx], rax; jne
+         0x44, 0x0F, 0xB6, 0x41, value, 0xC3, // movzx r8d, byte [rcx + value]; ret
+      ];
+      code.extend_from_slice(b"ent_game\0\0\0\0\0\0\0\0status.show_curr");
+      let image = macho(code, &[1, 57]);
+      let ix = Index::new(&image, Isa::X86_64 { win64: true });
+      game_activity_edit(&ix, &ix.func(BASE).unwrap())
+   };
+   assert!(matches(0x28, 1, 1, 8));
+   assert!(!matches(0x30, 1, 1, 8));
+   assert!(!matches(0x28, 2, 1, 8));
+   assert!(!matches(0x28, 1, 2, 8));
+   assert!(!matches(0x28, 1, 1, 16));
 }
 
 /// The Settings layer's render, `fn(sret: *mut AnyElement, layer, window, cx)`.
