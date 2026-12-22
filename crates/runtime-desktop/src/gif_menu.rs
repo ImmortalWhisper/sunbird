@@ -329,7 +329,7 @@ unsafe extern "C" fn clone_item(out: *mut u8, item: *const u8) -> *mut u8 {
    ret
 }
 
-/// Keeps what the picker draws `item` with, once per url.
+/// Keeps the current preview and dimensions for the GIF's send URL.
 ///
 /// # Safety
 ///
@@ -339,27 +339,61 @@ unsafe fn remember(layout: &GifItem, item: *const u8) {
    let Some(url) = (unsafe { bytes_at(item.add(layout.url)) }) else {
       return;
    };
+   // SAFETY: as above; `gif_src` is an animated GIF where `src` may be a video.
+   let (src, width, height) = unsafe {
+      (
+         bytes_at(item.add(layout.gif_src)).or_else(|| bytes_at(item.add(layout.src))),
+         item.add(layout.width).cast::<u32>().read_unaligned(),
+         item.add(layout.height).cast::<u32>().read_unaligned(),
+      )
+   };
    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-   if seen.contains_key(url) {
+   cache_preview(&mut seen, url, src, width, height);
+}
+
+fn cache_preview(
+   seen: &mut HashMap<Vec<u8>, PickedGif>,
+   url: &[u8],
+   src: Option<&[u8]>,
+   width: u32,
+   height: u32,
+) {
+   let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+   if let Some(gif) = seen.get_mut(url) {
+      // The picker clones each visible tile every frame. Reuse the string
+      // until the preview changes, even when the dimensions change first.
+      if gif.src.as_deref().map(str::as_bytes) != src {
+         gif.src = src.map(text);
+      }
+      gif.width = width;
+      gif.height = height;
       return;
    }
    if seen.len() >= MAX_SEEN {
       seen.clear();
    }
-   // SAFETY: as above; `gif_src` is an animated GIF where `src` may be a video.
-   let (src, width, height) = unsafe {
-      (
-         text_at(item.add(layout.gif_src)).or_else(|| text_at(item.add(layout.src))),
-         item.add(layout.width).cast::<u32>().read_unaligned(),
-         item.add(layout.height).cast::<u32>().read_unaligned(),
-      )
-   };
    seen.insert(url.to_vec(), PickedGif {
-      url: String::from_utf8_lossy(url).into_owned(),
-      src,
+      url: text(url),
+      src: src.map(text),
       width,
       height,
    });
+}
+
+#[test]
+fn redraw_refreshes_the_preview_for_the_same_send_url() {
+   let mut seen = HashMap::new();
+   let url = b"https://example.com/view/1".as_slice();
+   cache_preview(&mut seen, url, None, 0, 0);
+   cache_preview(&mut seen, url, Some(b"first.gif"), 160, 90);
+   assert_eq!(seen[url].src.as_deref(), Some("first.gif"));
+   cache_preview(&mut seen, url, Some(b"next.gif"), 160, 90);
+   cache_preview(&mut seen, url, Some(b"next.gif"), 320, 180);
+   let gif = &seen[url];
+   assert_eq!(seen.len(), 1);
+   assert_eq!(gif.url.as_bytes(), url);
+   assert_eq!(gif.src.as_deref(), Some("next.gif"));
+   assert_eq!((gif.width, gif.height), (320, 180));
 }
 
 /// The bytes of the `String` at `field`, `(capacity, pointer, length)`, or
