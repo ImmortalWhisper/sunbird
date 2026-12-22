@@ -912,6 +912,7 @@ fn saved_option_user(isa: Isa, steps: &[Step], anchor: usize, base: Reg) -> Opti
       };
       if at + 2 >= anchor
          || owner != from
+         || tag == owner
          || tag == id
          || src != id
          || frame != base
@@ -932,17 +933,66 @@ fn saved_option_user(isa: Isa, steps: &[Step], anchor: usize, base: Reg) -> Opti
          }
       });
       if let [(site, some)] = saved[..]
-         && site < steps[anchor].at && some != user
-         && some > 0 && user > 0 && some % 8 == 0 && user % 8 == 0
-         && steps[anchor..].iter().any(|s| matches!(load(s), Some((_, b, p)) if b == base && p == some))
+         && site < steps[anchor].at
+         && some != user
+         && some > 0
+         && user > 0
+         && some % 8 == 0
+         && user % 8 == 0
+         && steps[anchor..]
+            .iter()
+            .any(|s| matches!(load(s), Some((_, b, p)) if b == base && p == some))
          && !steps[at + 3..].iter().any(|s| {
-            matches!(store(s), Some((_, b, p)) if b == base && (p == user || (s.at > site && p == some)))
+            let Op::Store {
+               base: b,
+               offset,
+               size,
+               ..
+            } = s.op
+            else {
+               return false;
+            };
+            let overlaps = |slot: isize| offset < slot + 8 && slot < offset + isize::from(size);
+            b == base && (overlaps(user) || (s.at > site && overlaps(some)))
          })
       {
          pairs.push((usize::try_from(some).ok()?, usize::try_from(user).ok()?));
       }
    }
    crate::one("DM row tag and id", &pairs).ok()
+}
+
+#[test]
+fn saved_dm_recipient_needs_intact_slots_from_the_same_props() {
+   use phoenix_hook::image::Format;
+
+   use crate::index::{
+      op,
+      test_image::{
+         BASE,
+         image,
+      },
+   };
+
+   let decode = |owner: u8, extra: &[u8]| {
+      let isa = Isa::X86_64 { win64: true };
+      let mut code = vec![
+         0x48, 0x8B, owner, // load the tag into rax
+         0x48, 0x8B, 0x50 | owner, 8, // load the id from the same base
+         0x48, 0x89, 0x55, 16, // save the id
+         0x48, 0x89, 0x45, 24, // save the tag
+         0x48, 0x8B, 0x55, 16, // reload the id
+         0x48, 0x8B, 0x45, 24, // reload the tag
+      ];
+      code.extend_from_slice(extra);
+      let end = BASE + code.len();
+      let image = image(Format::Pe, code);
+      saved_option_user(isa, &op::decode(&image, isa, BASE, end), 4, 5)
+   };
+   assert_eq!(decode(1, &[]), Some((24, 16)));
+   assert_eq!(decode(0, &[]), None); // rax no longer holds the props
+   assert_eq!(decode(1, &[0xC6, 0x45, 17, 0]), None);
+   assert_eq!(decode(1, &[0x48, 0xC7, 0x45, 24, 0, 0, 0, 0]), None);
 }
 
 /// The frame slots after the `dm-status` load at `anchor`: the row copies the
