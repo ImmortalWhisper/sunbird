@@ -299,7 +299,7 @@ fn audio_header(bytes: &[u8]) -> bool {
       return bytes.len() > 42 && matches!(bytes[4], 0 | 0x80) && bytes[5..8] == [0, 0, 34];
    }
    if bytes.starts_with(b"RIFF") {
-      return bytes.len() > 44 && bytes[8..12] == *b"WAVE";
+      return wave_header(bytes);
    }
    // The size of the optional ID3v2 tag uses seven bits per byte.
    let frame = if bytes.starts_with(b"ID3") {
@@ -318,6 +318,36 @@ fn audio_header(bytes: &[u8]) -> bool {
    matches!(frame, [0xff, flags, rates, _, _, ..]
       if flags & 0xe6 == 0xe2 && flags & 0x18 != 0x08
          && rates >> 4 != 15 && rates & 0x0c != 0x0c)
+}
+
+/// A WAV can be longer than a PCM header just from its metadata. Require
+/// a format and a nonempty, complete data chunk before replacing the clip.
+fn wave_header(bytes: &[u8]) -> bool {
+   fn chunk(bytes: &[u8]) -> Option<(&[u8; 4], &[u8], &[u8])> {
+      let (id, bytes) = bytes.split_first_chunk()?;
+      let (size, bytes) = bytes.split_first_chunk()?;
+      let len = u32::from_le_bytes(*size) as usize;
+      let (payload, rest) = bytes.split_at_checked(len)?;
+      // RIFF pads odd payloads to a word boundary between chunks.
+      Some((id, payload, rest.get(len % 2..).unwrap_or_default()))
+   }
+
+   let Some((b"RIFF", wave, _)) = chunk(bytes) else {
+      return false;
+   };
+   let Some(mut chunks) = wave.strip_prefix(b"WAVE") else {
+      return false;
+   };
+   let mut formatted = false;
+   while let Some((id, payload, rest)) = chunk(chunks) {
+      match id {
+         b"fmt " => formatted = payload.len() >= 16,
+         b"data" => return formatted && !payload.is_empty(),
+         _ => {},
+      }
+      chunks = rest;
+   }
+   false
 }
 
 /// What to hand back for the sound at `name`, marking it loaded.
@@ -384,6 +414,22 @@ mod tests {
       assert!(audio_header(&SILENCE));
       let tagged = [b"ID3\x04\0\0\0\0\0\x01X".as_slice(), &SILENCE].concat();
       assert!(audio_header(&tagged));
+   }
+
+   #[test]
+   fn wav_metadata_cannot_stand_in_for_samples() {
+      // Mono 16-bit PCM at 8 kHz, an odd-sized metadata chunk and one sample.
+      let mut wav = *b"RIFF\x30\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\
+                       \x80\x3e\0\0\x02\0\x10\0JUNK\x01\0\0\0X\0data\x02\0\0\0\0\0";
+      assert!(audio_header(&wav));
+      assert!(!audio_header(&wav[..wav.len() - 1]));
+      wav[50] = 4; // data declares two samples but only one is present
+      assert!(!audio_header(&wav));
+      wav[50] = 0;
+      assert!(!audio_header(&wav));
+      wav[50] = 2;
+      wav[46..50].copy_from_slice(b"JUNK");
+      assert!(!audio_header(&wav));
    }
 
    #[test]
