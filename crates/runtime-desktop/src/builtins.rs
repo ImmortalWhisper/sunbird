@@ -2282,19 +2282,20 @@ mod tests {
          intl: Word,
          vtable: Word,
       ) -> *mut u8 {
-         // SAFETY: the test supplies aligned output space for eight initialized
-         // words.
+         let args = [
+            state,
+            channel,
+            Word::new(text as usize),
+            Word::new(len),
+            context,
+            flag,
+            intl,
+            vtable,
+         ];
+         // SAFETY: the test supplies a separate buffer large enough for all
+         // eight words. Copying bytes requires only byte alignment.
          unsafe {
-            out.cast::<[Word; 8]>().write([
-               state,
-               channel,
-               Word::new(text as usize),
-               Word::new(len),
-               context,
-               flag,
-               intl,
-               vtable,
-            ]);
+            std::ptr::copy_nonoverlapping(args.as_ptr().cast::<u8>(), out, size_of_val(&args));
          }
          out
       }
