@@ -496,13 +496,13 @@ fn claim(distro: &Distro) -> bool {
       ) {
          return false;
       }
+      CANCEL.store(false, Ordering::Relaxed);
       *state = State::Downloading {
          distro:  distro.clone(),
          done:    0,
          started: Instant::now(),
       };
    }
-   CANCEL.store(false, Ordering::Relaxed);
    phoenix_runtime::refresh_settings();
    true
 }
@@ -700,9 +700,9 @@ pub fn install_manifest(entry: ManifestEntry) {
          phoenix_ui_desktop::toast("A Discord download is already in progress.");
          return;
       }
+      CANCEL.store(false, Ordering::Relaxed);
       *state = State::Checking;
    }
-   CANCEL.store(false, Ordering::Relaxed);
    phoenix_runtime::refresh_settings();
    thread::spawn(move || {
       let result = (|| -> Result<String, String> {
@@ -800,7 +800,23 @@ fn allowed_url(url: &str) -> bool {
 }
 
 pub fn cancel() {
-   CANCEL.store(true, Ordering::Relaxed);
+   let state = lock();
+   if matches!(*state, State::Downloading { .. }) {
+      CANCEL.store(true, Ordering::Relaxed);
+   }
+}
+
+/// The final range can finish after Cancel was pressed. Check under the
+/// same lock as `cancel` before replacing the row's Cancel button.
+fn begin_unpacking(state: &mut State, cancel: &AtomicBool) -> Result<(), String> {
+   if cancel.load(Ordering::Relaxed) {
+      return Err("canceled".to_owned());
+   }
+   let State::Downloading { distro, .. } = state else {
+      return Err("Discord download is no longer active".to_owned());
+   };
+   *state = State::Unpacking(distro.clone());
+   Ok(())
 }
 
 /// Restarts Discord through the launcher, which installs the staged build
@@ -901,7 +917,8 @@ fn stage(distro: &Distro) -> Result<(), String> {
    });
    let staged = (|| {
       fetch_package(distro, &package)?;
-      set(State::Unpacking(distro.clone()));
+      begin_unpacking(&mut lock(), &CANCEL)?;
+      phoenix_runtime::refresh_settings();
       unpack(&package, &partial)?;
       // The launcher only swaps in a folder carrying the marker, and
       // install-discord.sh reads the version from it.
@@ -1077,6 +1094,34 @@ pub fn mb(bytes: u64) -> f64 {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn cancel_during_the_final_range_stops_before_unpacking() {
+      let distro = Distro::pinned(
+         discord_pins::Pin {
+            version:  "2.0.1".to_owned(),
+            url:      distro_url("stable", "2.0.1"),
+            sha256:   String::new(),
+            size:     CHUNK + 1,
+            previous: None,
+         },
+         None,
+      );
+      let mut state = State::Downloading {
+         done: distro.size,
+         distro,
+         started: Instant::now(),
+      };
+      let cancel = AtomicBool::new(true);
+      assert_eq!(
+         begin_unpacking(&mut state, &cancel),
+         Err("canceled".to_owned())
+      );
+      assert!(matches!(state, State::Downloading { .. }));
+      cancel.store(false, Ordering::Relaxed);
+      begin_unpacking(&mut state, &cancel).unwrap();
+      assert!(matches!(state, State::Unpacking(_)));
+   }
 
    #[test]
    fn orders_versions() {
