@@ -559,7 +559,9 @@ mod windows {
          .next()
          .filter(|dir| !dir.is_empty())
          .context("--discord needs the folder Discord Phoenix is installed in")?;
-      Ok(Some(PathBuf::from(dir)))
+      // Discord runs from its own folder. Keep the install path valid there
+      // on restart and in discord.txt when opened through a shortcut.
+      Ok(Some(std::path::absolute(dir)?))
    }
 
    /// Whether `args` hand the launcher a DLL: a dev run, which installs
@@ -617,13 +619,12 @@ mod windows {
       installing: bool,
       wanted: Option<Channel>,
    ) -> misstep::Result<Option<PathBuf>> {
-      let var = env::var_os(DISCORD_VAR)
-         .filter(|dir| !dir.is_empty())
-         .map(PathBuf::from);
+      let var = env::var_os(DISCORD_VAR).filter(|dir| !dir.is_empty());
       let mut pins = None;
       let (mut app, mut save) = if let Some(dir) = asked {
          (crate::discord::app_in(&dir).unwrap_or(dir), installing)
       } else if let Some(dir) = var {
+         let dir = std::path::absolute(dir)?;
          (crate::discord::app_in(&dir).unwrap_or(dir), false)
       } else if let Some(app) = saved_app(home).filter(|_| !installing) {
          (app, false)
@@ -2163,6 +2164,11 @@ mod windows {
             Some("C:\\Canary".into())
          );
          assert_eq!(given.next().as_deref(), Some("--".as_ref()));
+         let mut relative = args(&["--discord", r".\Discord Canary"]);
+         assert_eq!(
+            super::discord_arg(&mut relative).unwrap(),
+            Some(std::env::current_dir().unwrap().join("Discord Canary"))
+         );
          assert_eq!(super::discord_arg(&mut args(&["x.dll"])).unwrap(), None);
          assert!(super::discord_arg(&mut args(&["--discord"])).is_err());
          assert!(super::discord_arg(&mut args(&["--discord", ""])).is_err());
