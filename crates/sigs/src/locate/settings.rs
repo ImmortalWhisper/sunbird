@@ -1066,7 +1066,8 @@ fn named<'a>(
 ///
 /// It is one of the functions that can panic in
 /// `nav/settings/user/host/load.rs`, reads the page byte early, and at least
-/// three page setters call it right after storing it.
+/// three page setters call it right after storing it, directly or through
+/// a shared helper on Windows x64 2.0.101989.
 ///
 /// Before 2.0.100825 the setters a sidebar row runs stored and called it
 /// unconditionally, so clicking the page already shown called it too.
@@ -1076,7 +1077,6 @@ pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize>
    const HEAD: usize = 64;
    // Setters run one or two calls between the store and the handler's call.
    const REACH: usize = 16;
-   const SETTERS: usize = 3;
 
    let offset = isize::try_from(page_offset).map_err(|err| err.to_string())?;
    let reads = |steps: &[Step]| {
@@ -1102,11 +1102,91 @@ pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize>
                   steps[call.saturating_sub(REACH)..call].iter().any(stores)
                })
          });
-         setters.count() >= SETTERS
+         setters.count() >= PAGE_SETTERS || split_page_setter(ix, handler, offset).is_some()
       })
       .map(|handler| handler.start)
       .collect::<Vec<_>>();
    one("settings page-changed handler", &found)
+}
+
+const PAGE_SETTERS: usize = 3;
+
+/// On Windows x64 2.0.101989 several paths call the same page writer just
+/// before the page-changed handler. The sidebar setter forwards its three
+/// arguments to the writer and then calls the handler with state and cx.
+fn split_page_setter(ix: &Index<'_>, handler: &Func<'_>, offset: isize) -> Option<usize> {
+   if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+      return None;
+   }
+   // The writer receives the page in the register the handler receives cx in.
+   let (state, page, cx) = (ix.isa.arg(0)?, ix.isa.arg(1)?, ix.isa.arg(2)?);
+   let callers = handler.callers();
+   let mut setters = Vec::new();
+   for caller in callers.iter() {
+      let steps = caller.head(16);
+      let mut calls = steps.iter().filter(|step| flow::calls(step));
+      let (Some(first), Some(second)) = (calls.next(), calls.next()) else {
+         continue;
+      };
+      let Op::Call(writer) = first.op else {
+         continue;
+      };
+      if second.op != Op::Call(handler.start) || writer == handler.start {
+         continue;
+      }
+      let forwards = |entry, arg| {
+         let mut passed = false;
+         flow::follow(ix.isa, &steps, entry, |step, holds| {
+            if step.at == first.at {
+               passed = holds(entry);
+            }
+            if step.at == second.at && entry != page {
+               passed &= holds(arg);
+            }
+         });
+         passed
+      };
+      if !forwards(state, state) || !forwards(page, page) || !forwards(cx, page) {
+         continue;
+      }
+      let Ok(write) = ix.func(writer) else {
+         continue;
+      };
+      let mut read = false;
+      let mut stored = false;
+      flow::follow(ix.isa, &write.head(80), state, |step, holds| {
+         match step.op {
+            Op::Load {
+               base,
+               offset: at,
+               size: 1,
+               ..
+            } if at == offset && holds(base) => read = true,
+            Op::Store {
+               base,
+               offset: at,
+               size: 1,
+               ..
+            } if at == offset && holds(base) => stored |= read,
+            _ => {},
+         }
+      });
+      if stored
+         && callers
+            .iter()
+            .filter(|other| {
+               other
+                  .calls()
+                  .windows(2)
+                  .any(|pair| pair == [writer, handler.start])
+            })
+            .count()
+            >= PAGE_SETTERS
+      {
+         setters.push(caller.start);
+      }
+   }
+   one("split settings page setter", &setters).ok()
 }
 
 /// Discord's page setter and the select a sidebar row runs before it.
@@ -1124,9 +1204,9 @@ pub struct PageSelect {
 /// Discord's page setter and the select its callers gate it on.
 ///
 /// The setter is the one caller of the page-changed handler (`changed`) that
-/// stores its second argument into its first at the page offset and that a
-/// select gates. The select is the last call before a call of the setter,
-/// followed by a compare and a branch.
+/// stores its second argument into its first at the page offset, directly
+/// or through a helper, and that a select gates. The select is the last call
+/// before a call of the setter, followed by a compare and a branch.
 pub fn settings_page_select(
    ix: &Index<'_>,
    page_offset: usize,
@@ -1154,6 +1234,9 @@ pub fn settings_page_select(
       })
       .map(|func| func.start)
       .collect::<Vec<_>>();
+   if setters.is_empty() {
+      setters.extend(split_page_setter(ix, &ix.func(changed)?, offset));
+   }
    setters.sort_unstable();
    setters.dedup();
    // 2498 has a second setter, which stores the page and runs the handler
@@ -1206,6 +1289,36 @@ fn page_selects(ix: &Index<'_>, setter: usize, reach: usize) -> Found<Vec<usize>
       }
    }
    Ok(selects)
+}
+
+#[test]
+fn split_setter_needs_the_page_field_context_and_shared_writer() {
+   use crate::index::{
+      Isa,
+      test_image::{BASE, macho},
+   };
+
+   let find = |field, restore, third| {
+      // Handler, select, then writer. The setter saves state and cx before
+      // the writer and restores them as the handler's first two arguments.
+      let code = vec![
+         0xC3, 0xC3, 0x8A, 0x41, 8, 0x88, 0x51, field, 0xC3,
+         0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC6, 0xE8, 0xEE, 0xFF, 0xFF, 0xFF,
+         0x48, 0x89, 0xF9, 0x48, 0x89, restore, 0xE8, 0xE1, 0xFF, 0xFF, 0xFF, 0xC3,
+         // Two other callers run the same writer and handler.
+         0xE8, 0xDD, 0xFF, 0xFF, 0xFF, 0xE8, 0xD6, 0xFF, 0xFF, 0xFF, 0xC3,
+         0xE8, third, 0xFF, 0xFF, 0xFF, 0xE8, 0xCB, 0xFF, 0xFF, 0xFF, 0xC3,
+         // Row click compares the select result before running the setter.
+         0xE8, 0xC6, 0xFF, 0xFF, 0xFF, 0x3C, 2, 0x75, 5, 0xE8, 0xC5, 0xFF, 0xFF, 0xFF, 0xC3,
+      ];
+      let image = macho(code, &[1, 1, 1, 7, 23, 11, 11]);
+      let ix = Index::new(&image, Isa::X86_64 { win64: true });
+      settings_page_select(&ix, 8, BASE).map(|pages| (pages.setter, pages.select))
+   };
+   assert_eq!(find(8, 0xF2, 0xD2), Ok((BASE + 9, BASE + 1)));
+   assert!(find(9, 0xF2, 0xD2).is_err());
+   assert!(find(8, 0xFA, 0xD2).is_err());
+   assert!(find(8, 0xF2, 0xD1).is_err());
 }
 
 /// The client's own message deletes, found from the `MESSAGE_DELETE` handler.
