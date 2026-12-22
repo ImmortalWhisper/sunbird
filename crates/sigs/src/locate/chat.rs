@@ -11,8 +11,12 @@ use crate::{
       Isa,
       Native,
       Op,
+      Reg,
       Step,
-      flow::Val,
+      flow::{
+         self,
+         Val,
+      },
    },
    one,
 };
@@ -191,7 +195,7 @@ fn command_callback<'ix>(
 fn menu_item_runs(ix: &Index<'_>, id: &[u8], handler: usize) -> bool {
    item_sites(ix, handler)
       .iter()
-      .any(|(builder, at)| item_id(ix, builder, *at).as_deref() == Some(id))
+      .any(|(builder, at)| item_id(ix, builder, *at, id).as_deref() == Some(id))
 }
 
 /// The calls to the constructors of items whose click closure calls
@@ -247,7 +251,7 @@ fn item_sites<'ix>(ix: &'ix Index<'_>, handler: usize) -> Vec<(Func<'ix>, usize)
 /// The id the item constructed at `builder`'s step `at` is named: from the
 /// first call after it that is handed a literal id or calls an id function
 /// with an action number, following jumps to a shared tail.
-fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
+fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize, expected: &[u8]) -> Option<Vec<u8>> {
    /// Steps before the constructor that set the action number.
    const BEFORE: usize = 16;
    const AFTER: usize = 24;
@@ -276,7 +280,7 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
    }
    let ctor = path.iter().position(|step| step.at == steps[at].at)?;
    let regs = crate::locate::regs_of(ix, &path);
-   path
+   let id = path
       .iter()
       .enumerate()
       .skip(ctor + 1)
@@ -297,7 +301,87 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
             Val::Imm(number) => action_id(ix, callee, usize::try_from(number).ok()?),
             _ => None,
          }
-      })
+      });
+   // Other commands need separate argument checks on this layout.
+   if id.is_some() || (expected != b"reply" && expected != b"edit") {
+      return id;
+   }
+   borrowed_id(ix, builder, &steps, at, &path[ctor + 1..])
+}
+
+/// Windows 2.0.101989 passes the action by reference. Both the item builder
+/// and the ID function switch on its first byte. Follow that same reference
+/// through the constructor's case to the first call in the shared tail.
+fn borrowed_id(
+   ix: &Index<'_>,
+   builder: &Func<'_>,
+   steps: &[Step],
+   at: usize,
+   tail: &[Step],
+) -> Option<Vec<u8>> {
+   if !matches!(ix.isa, Isa::X86_64 { win64: true }) {
+      return None;
+   }
+   let action = ix.isa.slot_arg(1)?;
+   let first = ix.isa.arg(0)?;
+   let jump = steps[..at].iter().position(flow::jumps_away)?;
+   let head = &steps[..=jump];
+   let table = tag_table(head, action)?;
+   let begin = steps[..at].iter().rposition(|step| {
+      flow::jumps_away(step) || matches!(step.op, Op::Jump(_) | Op::Branch(_) | Op::Ret)
+   })? + 1;
+   let call = tail.iter().position(flow::calls)?;
+   let Op::Call(id) = tail[call].op else {
+      return None;
+   };
+   let mut path = head.to_vec();
+   path.extend_from_slice(&steps[begin..=at]);
+   path.extend_from_slice(&tail[..=call]);
+   let mut same = false;
+   flow::follow(ix.isa, &path, action, |_, holds| same = holds(first));
+   if !same {
+      return None;
+   }
+   let id_func = ix.func(id).ok()?;
+   tag_table(&id_func.steps(), first)?;
+   let mut number = None;
+   for index in 0..=usize::from(u8::MAX) {
+      let entry = table.checked_add(4 * index)?;
+      let offset = i32::from_le_bytes(ix.image.read(entry, 4)?.try_into().ok()?);
+      let target = table.checked_add_signed(isize::try_from(offset).ok()?)?;
+      if !(builder.start..builder.end).contains(&target) {
+         break;
+      }
+      if target == steps[begin].at && number.replace(index).is_some() {
+         return None;
+      }
+   }
+   action_id(ix, id, number?)
+}
+
+fn tag_table(steps: &[Step], action: Reg) -> Option<usize> {
+   let jump = steps.iter().position(flow::jumps_away)?;
+   let [tag, table, entry, _] = steps.get(jump.checked_sub(4)?..jump)? else {
+      return None;
+   };
+   let Op::Load {
+      reg,
+      base,
+      offset: 0,
+      size: 1,
+   } = tag.op
+   else {
+      return None;
+   };
+   let Op::Addr { reg: addr, target } = table.op else {
+      return None;
+   };
+   (base == action
+      && matches!(entry.op,
+         Op::LoadIndexed { base, index, offset: 0, scale: 4, size: 4, .. }
+         if base == addr && index == reg
+      ))
+   .then_some(target)
 }
 
 /// What `func`, an action's id function, returns for action `number`: the
