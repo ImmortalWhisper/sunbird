@@ -589,7 +589,12 @@ mod windows {
 
    /// The saved Discord install, while it still holds Phoenix.
    fn saved_app(home: &Path) -> Option<PathBuf> {
-      let saved = PathBuf::from(fs::read_to_string(home.join(DISCORD_FILE)).ok()?.trim());
+      let raw = fs::read_to_string(home.join(DISCORD_FILE)).ok()?;
+      let raw = raw.trim();
+      if raw.is_empty() {
+         return None;
+      }
+      let saved = std::path::absolute(raw).ok()?;
       if let Some(app) = crate::discord::app_in(&saved) {
          return Some(app);
       }
@@ -2172,6 +2177,37 @@ mod windows {
          assert_eq!(super::discord_arg(&mut args(&["x.dll"])).unwrap(), None);
          assert!(super::discord_arg(&mut args(&["--discord"])).is_err());
          assert!(super::discord_arg(&mut args(&["--discord", ""])).is_err());
+      }
+
+      #[test]
+      fn saved_app_ignores_blank_and_normalizes_relative_entries() {
+         let root = std::env::temp_dir().join(format!("sunbird-saved-{}", std::process::id()));
+         let _ = std::fs::remove_dir_all(&root);
+         std::fs::create_dir_all(&root).unwrap();
+         std::fs::write(root.join(super::DISCORD_FILE), "   \n").unwrap();
+         assert_eq!(super::saved_app(&root), None);
+         // A relative path pointing at an install holding Update.exe resolves
+         // to an absolute path when the test temp dir shares a drive with cwd.
+         let install = root.join("Discord Canary");
+         std::fs::create_dir_all(&install).unwrap();
+         std::fs::write(install.join("Update.exe"), b"").unwrap();
+         let cwd = std::env::current_dir().unwrap();
+         if cwd.components().next() == install.components().next() {
+            let mut up = std::path::PathBuf::new();
+            for _ in cwd.components().skip(2) {
+               up.push("..");
+            }
+            for part in install.components().skip(2) {
+               up.push(part.as_os_str());
+            }
+            std::fs::write(
+               root.join(super::DISCORD_FILE),
+               up.as_os_str().as_encoded_bytes(),
+            )
+            .unwrap();
+            assert_eq!(super::saved_app(&root), Some(install));
+         }
+         let _ = std::fs::remove_dir_all(&root);
       }
 
       #[test]
