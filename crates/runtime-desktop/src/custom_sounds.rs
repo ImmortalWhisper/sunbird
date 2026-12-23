@@ -332,18 +332,26 @@ fn wave_header(bytes: &[u8]) -> bool {
       Some((id, payload, rest.get(len % 2..).unwrap_or_default()))
    }
 
-   let Some((b"RIFF", wave, _)) = chunk(bytes) else {
+   // Streamed and recorded WAVs often leave the outer RIFF size unset or
+   // 0xFFFFFFFF; check each inner chunk's own declared length instead.
+   let Some(rest) = bytes.strip_prefix(b"RIFF") else {
       return false;
    };
-   let Some(mut chunks) = wave.strip_prefix(b"WAVE") else {
+   let Some((_, rest)) = rest.split_first_chunk::<4>() else {
       return false;
    };
-   let mut formatted = false;
+   let Some(mut chunks) = rest.strip_prefix(b"WAVE") else {
+      return false;
+   };
+   let (mut formatted, mut has_data) = (false, false);
    while let Some((id, payload, rest)) = chunk(chunks) {
       match id {
-         b"fmt " => formatted = payload.len() >= 16,
-         b"data" => return formatted && !payload.is_empty(),
+         b"fmt " => formatted |= payload.len() >= 16,
+         b"data" => has_data |= !payload.is_empty(),
          _ => {},
+      }
+      if formatted && has_data {
+         return true;
       }
       chunks = rest;
    }
@@ -423,6 +431,10 @@ mod tests {
                        \x80\x3e\0\0\x02\0\x10\0JUNK\x01\0\0\0X\0data\x02\0\0\0\0\0";
       assert!(audio_header(&wav));
       assert!(!audio_header(&wav[..wav.len() - 1]));
+      // Streamed WAVs with an unset or sentinel outer RIFF size still pass.
+      wav[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+      assert!(audio_header(&wav));
+      wav[4..8].copy_from_slice(&0x30_u32.to_le_bytes());
       wav[50] = 4; // data declares two samples but only one is present
       assert!(!audio_header(&wav));
       wav[50] = 0;
@@ -430,6 +442,10 @@ mod tests {
       wav[50] = 2;
       wav[46..50].copy_from_slice(b"JUNK");
       assert!(!audio_header(&wav));
+      // A `data` chunk before `fmt ` is still valid.
+      let reordered = b"RIFF\x26\0\0\0WAVEdata\x02\0\0\0\0\0fmt \x10\0\0\0\x01\0\x01\0\
+                        \x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0";
+      assert!(audio_header(reordered));
    }
 
    #[test]
