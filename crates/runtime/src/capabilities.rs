@@ -109,10 +109,10 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::WheelLineHeight
          | Tweak::MiddleClickAutoscroll
          | Tweak::NoAnimationMessageFade
-         | Tweak::ExpandedMessageToolbar
          | Tweak::RoleColors(_)
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
+         | Tweak::ExpandedMessageToolbar
          | Tweak::FolderColumn
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons
@@ -169,15 +169,6 @@ mod tests {
    };
 
    #[test]
-   fn expanded_message_toolbar_is_windows_x64_only() {
-      let tweak = "expanded-message-toolbar".parse::<Tweak>().unwrap();
-      assert!(tweak.check_desktop(("windows", "x86_64")).is_ok());
-      assert!(tweak.check_desktop(("windows", "aarch64")).is_err());
-      assert!(tweak.check_desktop(("linux", "x86_64")).is_err());
-      assert!(MobileTweak::try_from(tweak).is_err());
-   }
-
-   #[test]
    fn role_colors_require_a_supported_desktop() {
       for name in [
          "role-color-mentions",
@@ -218,5 +209,14 @@ mod tests {
          MobileTweak::try_from(Tweak::IdleTimeout(30)),
          Err(UiRefusal::NotOnThisPlatform)
       ));
+   }
+
+   #[test]
+   fn expanded_message_toolbar_is_windows_x64_only() {
+      let tweak = "expanded-message-toolbar".parse::<Tweak>().unwrap();
+      assert!(tweak.check_desktop(("windows", "x86_64")).is_ok());
+      assert!(tweak.check_desktop(("windows", "aarch64")).is_err());
+      assert!(tweak.check_desktop(("linux", "x86_64")).is_err());
+      assert!(MobileTweak::try_from(tweak).is_err());
    }
 }

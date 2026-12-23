@@ -76,10 +76,10 @@ pub enum Hold {
    Autoscroll,
    NativeTitlebar,
    NoMessageFade,
-   ExpandedMessageToolbar,
    RoleColors(RoleColorPlace),
    CtrlEnterSend,
    GifPaste,
+   ExpandedMessageToolbar,
    PlainFolders,
    Folders(FolderAct),
 }
@@ -121,7 +121,6 @@ impl Hold {
          Self::Autoscroll => "middle-click scrolling",
          Self::NativeTitlebar => "titlebar",
          Self::NoMessageFade => "message fade",
-         Self::ExpandedMessageToolbar => "expanded message toolbar",
          Self::RoleColors(RoleColorPlace::Mentions) => "mention role colors",
          Self::RoleColors(RoleColorPlace::MemberList) => "member list role colors",
          Self::RoleColors(RoleColorPlace::VoiceUsers) => "voice user role colors",
@@ -129,6 +128,7 @@ impl Hold {
          Self::RoleColors(RoleColorPlace::PollVoters) => "poll voter role colors",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
+         Self::ExpandedMessageToolbar => "expanded message toolbar",
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
       }
@@ -209,10 +209,6 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::NoMessageFade => crate::message_fade::ready(),
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
-      #[cfg(all(x86_desktop, windows))]
-      Hold::ExpandedMessageToolbar => crate::message_toolbar::expanded::ready(),
-      #[cfg(not(all(x86_desktop, windows)))]
-      Hold::ExpandedMessageToolbar => false,
       #[cfg(x86_desktop)]
       Hold::RoleColors(place) => crate::role_colors::ready(place),
       #[cfg(not(x86_desktop))]
@@ -225,6 +221,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifPaste => crate::gif_paste::ready(),
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       Hold::GifPaste => false,
+      #[cfg(all(x86_desktop, windows))]
+      Hold::ExpandedMessageToolbar => crate::message_toolbar::expanded::ready(),
+      #[cfg(not(all(x86_desktop, windows)))]
+      Hold::ExpandedMessageToolbar => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
       Hold::QuickReactions(_) => reactions::ready(),
@@ -309,12 +309,12 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::FolderColumn
          | Hold::HorizontalServers(_)
          | Hold::NoMessageFade
-         | Hold::ExpandedMessageToolbar
          | Hold::RoleColors(_)
          | Hold::NoDeleteConfirm
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
+         | Hold::ExpandedMessageToolbar
          | Hold::PlainFolders
          | Hold::Folders(_)
          | Hold::StreamQuality
@@ -380,16 +380,16 @@ fn apply(held: &[Held]) {
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
    #[cfg(all(x86_desktop, windows))]
    crate::message_toolbar::expanded::enable(
       held
          .iter()
          .any(|entry| entry.hold == Hold::ExpandedMessageToolbar),
    );
-   #[cfg(any(x86_desktop, target_os = "macos"))]
-   crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
-   #[cfg(any(x86_desktop, arm64_desktop))]
-   crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
    crate::folder_toggle::set(held.iter().filter_map(|entry| {
       if let Hold::Folders(act) = entry.hold { Some(act) } else { None }
    }));

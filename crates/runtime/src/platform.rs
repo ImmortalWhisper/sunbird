@@ -220,8 +220,6 @@ pub enum Tweak {
    MiddleClickAutoscroll,
    /// New and deleted messages appear and disappear without fading.
    NoAnimationMessageFade,
-   /// Build the expanded Shift toolbar on message hover. Windows x64 only.
-   ExpandedMessageToolbar,
    /// Use a member or role's color in an otherwise plain label.
    RoleColors(RoleColorPlace),
    /// In a message box Enter starts a new line and Ctrl+Enter sends.
@@ -229,6 +227,8 @@ pub enum Tweak {
    /// A GIF chosen in the picker goes into the message box instead of being
    /// sent.
    GifPaste,
+   /// Build the expanded Shift toolbar on message hover. Windows x64 only.
+   ExpandedMessageToolbar,
    /// A collapsed server folder shows the glyph of an open one, not its
    /// servers' icons.
    PlainFolderIcons,
@@ -352,7 +352,6 @@ impl FromStr for Tweak {
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
-         "expanded-message-toolbar" => Self::ExpandedMessageToolbar,
          "role-color-mentions" => Self::RoleColors(RoleColorPlace::Mentions),
          "role-color-member-list" => Self::RoleColors(RoleColorPlace::MemberList),
          "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),
@@ -360,6 +359,7 @@ impl FromStr for Tweak {
          "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
+         "expanded-message-toolbar" => Self::ExpandedMessageToolbar,
          "plain-folder-icons" => Self::PlainFolderIcons,
          "folder-close-outside" => Self::Folders(FolderAct::CloseOutside),
          "folder-close-home" => Self::Folders(FolderAct::CloseOnHome),

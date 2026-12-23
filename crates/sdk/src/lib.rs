@@ -185,8 +185,6 @@ names! {
       /// New and deleted messages appear and disappear without fading.
       /// x86-64 only.
       NoAnimationMessageFade = "no-animation-message-fade",
-      /// Use the Shift layout for hovered messages. Windows x64 only.
-      ExpandedMessageToolbar = "expanded-message-toolbar",
       /// User mentions in messages take the member's role color, text and pill, as
       /// Discord's own mentions of a role do. x86-64 desktop.
       RoleColorMentions = "role-color-mentions",
@@ -205,6 +203,8 @@ names! {
       /// A GIF chosen in the picker goes into the message box as its link instead of being
       /// sent. Desktop.
       GifPaste = "gif-paste",
+      /// Use the Shift layout for hovered messages. Windows x64 only.
+      ExpandedMessageToolbar = "expanded-message-toolbar",
       /// A collapsed server folder shows the folder glyph an open one shows, in the folder's
       /// colour, in place of its servers' icons, and without its mention and voice badges.
       /// Desktop.

@@ -113,7 +113,7 @@ pub mod expanded {
          // SAFETY: the test passes one readable byte and a four-byte output.
          unsafe {
             out.cast::<[u8; 4]>()
-               .write([state.read(), shift, copy_id, no_bookmark])
+               .write([state.read(), shift, copy_id, no_bookmark]);
          };
          out
       }

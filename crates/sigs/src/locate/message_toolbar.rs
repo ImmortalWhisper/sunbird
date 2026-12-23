@@ -66,9 +66,10 @@ pub struct MessageToolbar {
    pub inlined: bool,
 }
 
-/// The Windows x64 builder of the two hover bar layouts. The first
-/// argument is the result slot, then the row, Shift, Copy ID, and one
-/// stack argument for bookmarks. The expanded branch collects eight
+/// The Windows x64 builder of the two hover bar layouts.
+///
+/// The first argument is the result slot, then the row, Shift, Copy ID, and
+/// one stack argument for bookmarks. The expanded branch collects eight
 /// (kind, visible) pairs. The result has six flags after the button Vec.
 pub fn expanded_layout(ix: &Index<'_>) -> Found<usize> {
    // mov word ptr [rdx+18], 0x101: the always-visible second entry.
