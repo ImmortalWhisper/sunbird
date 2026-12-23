@@ -209,7 +209,16 @@ pub fn parse(text: &str) -> Markup {
          quote: quoted,
       });
       rest = &rest[end..];
-      rest = rest.strip_prefix('\n').unwrap_or(rest);
+      // Spaces at the end of the closing fence and its line ending belong
+      // to the fence. Keep any further blank lines and same-line indentation.
+      let tail = rest.trim_start_matches([' ', '\t']);
+      if tail.is_empty() {
+         break;
+      }
+      rest = tail
+         .strip_prefix("\r\n")
+         .or_else(|| tail.strip_prefix('\n'))
+         .unwrap_or(rest);
    }
    let jumbo = is_jumbo(&blocks);
    Markup { blocks, jumbo }
@@ -1602,6 +1611,20 @@ mod tests {
          Block::Code { quote: true, .. }
       ));
       assert!(matches!(parse("``` ```").blocks[..], [Block::Line(_)]));
+   }
+
+   #[test]
+   fn closing_fence_consumes_only_its_own_line_ending() {
+      let expected = parse("```x```\nafter");
+      assert_eq!(expected.blocks.len(), 2);
+      for ending in ["\r\n", "  \n", "\t \r\n"] {
+         assert_eq!(parse(&format!("```x```{ending}after")), expected);
+         assert_eq!(parse(&format!("```x```{ending}")), parse("```x```"));
+      }
+      assert_eq!(parse("```x```  \r\n\nafter").blocks.len(), 3);
+      assert_eq!(parse("```x```\t\n```y```").blocks.len(), 2);
+      assert_eq!(parse("```x```  after"), parse("```x```\n  after"));
+      assert_eq!(parse("```x```  "), parse("```x```"));
    }
 
    #[test]
