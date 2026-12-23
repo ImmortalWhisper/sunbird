@@ -220,6 +220,8 @@ pub enum Tweak {
    MiddleClickAutoscroll,
    /// New and deleted messages appear and disappear without fading.
    NoAnimationMessageFade,
+   /// Build the expanded Shift toolbar on message hover. Windows x64 only.
+   ExpandedMessageToolbar,
    /// Use a member or role's color in an otherwise plain label.
    RoleColors(RoleColorPlace),
    /// In a message box Enter starts a new line and Ctrl+Enter sends.
@@ -350,6 +352,7 @@ impl FromStr for Tweak {
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
+         "expanded-message-toolbar" => Self::ExpandedMessageToolbar,
          "role-color-mentions" => Self::RoleColors(RoleColorPlace::Mentions),
          "role-color-member-list" => Self::RoleColors(RoleColorPlace::MemberList),
          "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),

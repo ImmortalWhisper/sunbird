@@ -109,6 +109,7 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::WheelLineHeight
          | Tweak::MiddleClickAutoscroll
          | Tweak::NoAnimationMessageFade
+         | Tweak::ExpandedMessageToolbar
          | Tweak::RoleColors(_)
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
@@ -138,6 +139,9 @@ impl Tweak {
          Self::RoleColors(_) if arch != "x86_64" || !matches!(os, "windows" | "linux") => {
             Err(UiRefusal::NotOnThisPlatform)
          },
+         Self::ExpandedMessageToolbar if (os, arch) != ("windows", "x86_64") => {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
          Self::MiddleClickAutoscroll | Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
             Err(UiRefusal::NotOnThisPlatform)
@@ -163,6 +167,15 @@ mod tests {
       Tweak,
       UiRefusal,
    };
+
+   #[test]
+   fn expanded_message_toolbar_is_windows_x64_only() {
+      let tweak = "expanded-message-toolbar".parse::<Tweak>().unwrap();
+      assert!(tweak.check_desktop(("windows", "x86_64")).is_ok());
+      assert!(tweak.check_desktop(("windows", "aarch64")).is_err());
+      assert!(tweak.check_desktop(("linux", "x86_64")).is_err());
+      assert!(MobileTweak::try_from(tweak).is_err());
+   }
 
    #[test]
    fn role_colors_require_a_supported_desktop() {

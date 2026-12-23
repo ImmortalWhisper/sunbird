@@ -613,6 +613,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_edits", || edits::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_toolbar", || message_toolbar::install(&image, &ix));
+   #[cfg(all(x86_desktop, windows))]
+   feature("expanded_message_toolbar", || {
+      message_toolbar::expanded::install(&image, &ix);
+   });
    #[cfg(x86_desktop)]
    feature("message_folds", || folds::install(&image, &ix));
    #[cfg(x86_desktop)]
@@ -1399,6 +1403,7 @@ impl Platform for Desktop {
          Tweak::NativeTitlebar => Hold::NativeTitlebar,
          Tweak::MiddleClickAutoscroll => Hold::Autoscroll,
          Tweak::NoAnimationMessageFade => Hold::NoMessageFade,
+         Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,
          Tweak::RoleColors(place) => Hold::RoleColors(place),
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
